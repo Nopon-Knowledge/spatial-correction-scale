@@ -5,8 +5,8 @@ from pathlib import Path
 import re
 import numpy as np
 
-report = (Path(__file__).resolve().parent/'e0_e10.md').read_text()
-rows = [[col.strip() for col in s.strip('|').split('|')] for s in report.split('## 附录',1)[1].splitlines()
+report = (Path(__file__).resolve().parent/'e0_e10.md').read_text(encoding='utf-8')
+rows = [[col.strip() for col in s.strip('|').split('|')] for s in report.split('## Appendix.',1)[1].splitlines()
         if re.match(r'^\| T[RHS]-\d{3}-[AB] \|',s)]
 expected = [f'T{w}-{i:03}-{v}' for w in 'RHS' for i in range(1,97) for v in 'AB']
 assert [r[0] for r in rows] == expected
@@ -50,7 +50,7 @@ print("Views where an observed candidate outscores the recorded best action:")
 for row in rows:
     selected_action = row[6]
     recorded_best = row[9]
-    observed = {"跳过": Decimal(row[1]), "D16": Decimal(row[5]),
+    observed = {"skip": Decimal(row[1]), "D16": Decimal(row[5]),
                 selected_action: Decimal(row[7])}
     if recorded_best in observed:
         best_observed = max(observed, key=observed.get)

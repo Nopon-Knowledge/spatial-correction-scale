@@ -1,33 +1,46 @@
-# How Local Is Local Enough?
+<h1 align="center">How Local Is Local Enough?</h1>
+<p align="center"><strong>Measuring the Spatial Scale of Photometric Correction in Adverse Weather Restoration</strong></p>
+<p align="center">Original PyTorch implementation · December 2026 submission</p>
 
-本仓库是论文《How Local Is Local Enough? Measuring the Spatial Scale of Photometric Correction in Adverse Weather Restoration》的原始 PyTorch 实现，对应 2026 年 12 月 8 日投稿版本。
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#data">Data</a> ·
+  <a href="#training-and-inference">Training and inference</a> ·
+  <a href="#paper-experiments">Paper experiments</a> ·
+  <a href="#reference-results">Reference results</a>
+</p>
 
-输入一张退化图像后，B2 同次前向产生初步恢复图像 Y₀ 和完整校正图像 C。尺度实验逐图拟合 Y₀ → C，再与清晰参考 Y 比较。部署时，选择器只看退化图像和初步恢复图像，每幅图最多执行一个校正头。
+A restoration model can adjust color and brightness across an entire image, or vary its correction from one small region to the next. How fine does that grid need to be for rain, haze, and snow?
 
-项目代码采用 [MIT 许可证](LICENSE)。
+![Two plots compare model-fit error and clean-reference PSNR as the grid gets finer. Haze gains the most in PSNR. Five bars below count the views where a closer fit increases clean-image error.](docs/figures/scale-curves.png)
 
-## 快速运行
+**Reading the figure.** Each weather group contains 192 test views. From 16 to 32 cells per axis, the finer grid matched the model more closely but increased RGB error against the clean image in **272 of 576 views (47.2%)**. Panel b shows luminance PSNR gains over the shared tone curve F. The separate snow endpoint uses the paired full-output scores from the per-view records.
 
-在本目录打开终端。环境需要 Python 3.10 或以上版本，以及互相兼容的 PyTorch 和 torchvision。CPU 可以跑示例，正式训练宜用 CUDA。macOS 或 Linux 可执行以下命令。
+## Quick start
+
+The CPU example generates its own rain, haze, and snow pairs. It trains a small network, restores a test image, and writes measurements to disk. Use Python 3.10 or later and choose a new or empty output directory.
 
 ```bash
+git clone https://github.com/Nopon-Knowledge/spatial-correction-scale.git
+cd spatial-correction-scale
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
 python scripts/smoke.py work/smoke
 ```
 
-Windows PowerShell 可用 `py -3.11 -m venv .venv` 建环境，用 `.\.venv\Scripts\Activate.ps1` 激活，再运行最后两行。若已安装适配显卡的 PyTorch 和 torchvision，可在该环境直接安装本项目。
+On Windows, create the environment with `py -3.11 -m venv .venv` and activate it in PowerShell with `.\.venv\Scripts\Activate.ps1`. Then run the same installation and smoke-test commands.
 
-`smoke.py` 生成雨、雾、雪的合成配对样本，用小型网络和极短训练依次跑 B0、B2、四个独立头、选择器与连续门控。它会在指定的新目录内留下可加载的权重、恢复预览和实算指标。看运行结果可以从这三个文件入手。
-
-| 输出 | 内容 |
+| Open under `work/smoke/` | What it shows |
 | --- | --- |
-| `work/smoke/restored.png` | 选择器实际执行所选分支后生成的预览 |
-| `work/smoke/diagnostics/per_view.csv` | 每幅图各尺度的 PSNR、SSIM、色差、两种 MSE、迭代次数和恒等式残差 |
-| `work/smoke/summary/quality_by_weather.csv` | 各天气及等天气权重的宏平均质量 |
+| `restored.png` | The image produced by the action the selector chose |
+| `diagnostics/per_view.csv` | Per-view scores at each scale, including model-fit and clean-reference errors |
+| `summary/quality_by_weather.csv` | Quality by weather and the equally weighted average across weather groups |
 
-只想验证拟合器时，可使用样例自带的解析端点，省去训练步骤。
+<details>
+<summary><strong>Run only the scale diagnostic and regression tests</strong></summary>
+
+The fixture includes analytical endpoints, so this path needs no trained weights.
 
 ```bash
 python -m spatial_scale example work/fixture
@@ -35,9 +48,17 @@ python -m spatial_scale evaluate work/fixture/manifest.csv work/offline
 python -m unittest discover -s tests -v
 ```
 
-## 输入自己的数据
+</details>
 
-清单是 UTF-8 CSV。每行代表一幅退化视图与一幅配准的清晰参考，路径相对于 CSV 所在目录。真实图像和权重需自行放入数据目录。下面两行展示同一场景双视图的写法。
+## How the measurement works
+
+1. **Generate the endpoints.** In one forward pass on a degraded input X, the B2 model produces a preliminary restoration Y₀ and a fully corrected output C.
+2. **Sweep the spatial scale.** For each image, fit a shared tone curve F from Y₀ to C. Hold F fixed and fit local gain and bias fields on grids with 2, 4, 8, 16, or 32 cells per axis. Compare each candidate with both C (model fidelity) and the registered clean image Y (restoration quality).
+3. **Choose a scale at inference.** The selector reads X and Y₀, then chooses to skip correction, apply a global head, or apply one of three local heads. At most one correction head runs per image. The clean reference is only needed to score the result.
+
+## Data
+
+Supply a UTF-8 CSV with one degraded/clean pair per row. Paths are relative to the manifest. Two views of the same scene share a scene ID and split.
 
 ```csv
 id,split,scene,weather,x,y
@@ -45,41 +66,59 @@ TR-001-A,test,TR-001,rain,degraded/TR-001-A.png,clean/TR-001-A.png
 TR-001-B,test,TR-001,rain,degraded/TR-001-B.png,clean/TR-001-B.png
 ```
 
-- 训练清单包含 `train`、`val`，主评测使用 `test`。训练与验证各须有 `rain`、`haze`、`snow` 三组。A/B 两图使用相同的场景键。读取时检查 ID 唯一性、场景跨划分、同一路径的图像跨划分和配对尺寸。异名同内容图像、序列独立性及几何配准需在制备数据时核查。
-- X/Y 可为 8 位 RGB 图像，或以 0–1 表示 sRGB 的浮点 `.npy`，数组顺序为 H×W×3。提供原始端点时，在每行另加 `y0,c` 两列，指向**未经裁剪和量化**的同次前向浮点 `.npy`。也可用 `--checkpoint` 在评测时从 X 生成端点。
-- 正文主队列为 9,600 个训练对、960 个验证对和 576 个测试对。测试输入为 512×512。程序按清单中实际出现的场景数计算分母。外部复合退化可在 `weather` 列填类别名，以相同接口评估。
-- 独立受控雾清单每个场景放一张清晰底图，用同一路径填写 X/Y。深度扩展在 `depth` 列填写 H×W 的浮点 `.npy`，数值越大表示越远。此清单应与恢复模型训练场景互斥。
+| Input | Format and use |
+| --- | --- |
+| `x`, `y` | Registered 8-bit RGB images or floating-point sRGB arrays in `[0, 1]`, stored as H × W × 3 `.npy` files |
+| `y0`, `c` | Optional unclipped, unquantized floating-point endpoints from the same forward pass. Alternatively, pass a B2 checkpoint to `evaluate`. |
+| `depth` | Optional H × W floating-point depth array for controlled haze. Larger values mean greater distance. Use one held-out clean image per scene, with the same path for `x` and `y`. |
 
-## 训练、恢复和测量
+Training and validation each require `rain`, `haze`, and `snow`. Use `test` for the primary evaluation. External evaluations can use additional weather labels. The paper uses 9,600 training pairs, 960 validation pairs, and 576 test pairs at 512 × 512. The loader checks unique view IDs, scene membership, cross-split path reuse, and paired image dimensions. Check geometric alignment, sequence independence, and duplicate content under different filenames when preparing your data.
 
-以 `data/core.csv` 和种子 101 为例。下面的循环为 Bash 语法，在其他终端逐次运行相同的 Python 命令即可。
+## Training and inference
+
+With a manifest at `data/core.csv`, train B0 and B2, the four heads, and the routing models. Use a separate directory for each seed. The loop below uses Bash.
 
 ```bash
 for stage in B0 B2 G D4 D16 D32 selector gate; do
   python -m spatial_scale.training "$stage" data/core.csv runs/s101 --seed 101
 done
+```
+
+```bash
+# Restore one image. PNG is for display, floating-point NPY for measurement.
 python -m spatial_scale restore input.png restored.png runs/s101 --action routed
 python -m spatial_scale restore input.png raw.npy runs/s101 --action B2
+
+# Measure the fitted scales, evaluate routing, and summarize the scale sweep.
 python -m spatial_scale evaluate data/core.csv runs/s101/scale --checkpoint runs/s101/B2.pt
 python -m spatial_scale.studies policies data/core.csv runs/s101/routing --run runs/s101
 python -m spatial_scale.report runs/s101/summary runs/s101/scale/per_view.csv
 ```
 
-B0 和 B2 独立训练。默认编码器预训练 8,000 步，联合训练 60,000 步。每批 12 个 256×256 配对裁块，三类天气等额。正对来自同一退化图的两个独立裁块。B2 的 DSPC 在步长 16 的原生格上输出有界对数增益与偏置，双线性插值后再对增益取指数。四个部署头各用 60,000 步单独训练，骨干及其归一化状态冻结。选择器用训练视图的实际候选 PSNR 构造监督，验证集选择检查点和跳过阈值。运行目录中的各阶段 JSON 记录参数、种子及清单 SHA-256。不同种子请用不同目录。
+<details>
+<summary><strong>Training defaults, actions, and optional metrics</strong></summary>
 
-单图运行可用 `--action B0|B2|skip|G|D4|D16|D32|routed|gate`。PNG 只用于观察，浮点 NPY 可继续做数值分析。若要计算 LPIPS，安装 `python -m pip install -e '.[perceptual]'` 并在评测命令中加 `--lpips`。AlexNet v0.1 首次运行需要可用的预训练权重，默认输出其余实算指标。
+- B0 and B2 train independently. Each uses 8,000 encoder pretraining steps and 60,000 joint training steps. A batch contains 12 paired 256 × 256 crops, split equally across the three weather groups. Two independent crops of the same degraded view form a positive pair.
+- B2 predicts bounded log-gain and bias on a stride-16 grid. It upsamples both fields bilinearly before exponentiating the log-gain. Each deployment head trains for 60,000 steps with the backbone and its normalization state frozen.
+- Per-candidate training PSNR supplies the selector targets. Validation determines the checkpoint and skip threshold. Each stage records its configuration, seed, and manifest SHA-256 in the run directory.
+- Single-image actions include `B0`, `B2`, `skip`, `G`, `D4`, `D16`, `D32`, `routed`, and `gate`. For LPIPS, install `python -m pip install -e '.[perceptual]'` and add `--lpips` to evaluation. AlexNet v0.1 requires pretrained weights on first use.
 
-## 论文实验与入口
+</details>
 
-| 实验 | 实现和输出 |
-| --- | --- |
-| E0–E2 端点、数值对照与尺度 | `evaluate` 输出 skip、F、S2、S4、S8、S16、S32、C 和共享仿射。使用 B2 权重时额外计算空间平均系数端点。已知曲线、已知 4/16 格、均匀雾和秩亏测试见 `tests/test_protocol.py`。 |
-| E3 颜色容量和留出像素 | `studies capacity` 在四个交错像素折依次拟合与回填。包含逐通道仿射、颜色矩阵、9/17/33 结点曲线、三线性 4³/8³ LUT、S4/S16 和半格原点偏移。默认沿用论文锁定的 LUT 平滑权重，可加 `--probes 32` 估计有效自由度。 |
-| E4–E5 受控雾与位置 | `studies haze` 在线性光域合成，按秩重排同一直方图，记录实测 1/e 相关长度、两次实现和场景配对区间。固定能量比较原位、移位、无固定点块置换以及置换后重投影。加 `--depth` 运行深度秩混合扩展。 |
-| E6 部署头 | `training G/D4/D16/D32` 和 `studies policies`。三种局部头参数量相同，分别产生对应分辨率的有界残差场。 |
-| E7 跨教师和退化迁移 | `training Restormer/PromptIR/LocalLUT` 产生三种额外教师权重。前两者是文中所述类型的重建版本，局部 LUT 采用冻结 B2 初步输出和 4×4 空间、4³ 颜色格。每个教师需用自己的 Y₀ 和 C 重新运行 `evaluate`。外部教师也可直接提供浮点端点。 |
-| E8–E9 选择器、风险与耗时 | `studies policies` 输出逐图五候选、清晰参考上限、选择短差、相对 D16 的严重下降、相对 F 的受损样本及场景区间。门控权重存在时加入连续 D32 对照。`studies profile` 单独计时，可切换尺寸和精度。 |
-| E10 分位数与读图 | `evaluate` 输出每种天气的 nearest-rank P10/P50/P90 和最接近零的样本；`studies patch` 读取指定视图与起点，导出同一窗口内七个阶段的亮度与误差差值。 |
+## Paper experiments
+
+| Study | Question | Entry point |
+| --- | --- | --- |
+| E0–E2 · Scale sweep | How closely does each scale match the model and the clean image? | `evaluate` compares skip, shared affine, F, S2–S32, and C. A B2 checkpoint also enables the spatially averaged coefficient control. |
+| E3 · Color capacity | Can a richer global color transform explain the gains? | `studies capacity` fits affine maps, color matrices, curves, LUTs, and grids on four interleaved pixel folds. |
+| E4–E5 · Controlled haze | Do haze extent and correction placement matter when the transmission histogram or correction energy is fixed? | `studies haze` varies correlation length and tests shifted, block-permuted, and reprojected corrections. Add `--depth` for depth-dependent haze. |
+| E6 · Independent heads | Does the scale ordering persist after training each head independently? | Train `G`, `D4`, `D16`, and `D32`, then run `studies policies`. The three local heads have equal parameter counts. |
+| E7 · Transfer | Does the measurement transfer to other teachers and degradations? | Train a Restormer-style, PromptIR-style, or local-LUT teacher. Run `evaluate` with each teacher's own endpoints. |
+| E8–E9 · Routing and cost | How close is the selector to the best available action, and what does it cost? | `studies policies` reports action scores, shortfalls, and scene intervals. `studies profile` measures runtime by size and precision. |
+| E10 · Individual views | Which images represent typical, extreme, and near-zero changes? | `evaluate` selects P10, P50, P90, and near-zero cases by weather. `studies patch` exports luminance and error differences for a shared window. |
+
+<details>
+<summary><strong>Commands for individual experiments</strong></summary>
 
 ```bash
 python -m spatial_scale.studies capacity data/core.csv runs/s101/capacity --run runs/s101
@@ -90,24 +129,34 @@ python -m spatial_scale.training LocalLUT data/core.csv runs/s101
 python -m spatial_scale evaluate data/core.csv runs/s101/lut-scale --checkpoint runs/s101/LocalLUT.pt
 ```
 
-场景区间对各天气分别重采样 10,000 次，每次保留同场景全部视图。若已按 101、307、509、701、907 五个种子完成评测，可将五份文件一起传给 `spatial_scale.report`。命令检查各文件视图与方法是否一致，用逐种子 A−B 宏平均增益算双侧配对 t 区间。默认比较 S16 与 S4，部署结果可加 `--contrast selected D16`。
+For E3, use `--probes 32` to estimate effective degrees of freedom. For five-seed comparisons, pass one per-view file for each seed (101, 307, 509, 701, 907) to `spatial_scale.report`. The default contrast is S16 minus S4. For deployment scores, use `--contrast selected D16`.
 
-## 数值口径与模型配置
+</details>
 
-F 是每通道 17 结点单调分段线性曲线。颜色结点均匀分布在 [0,1]，区间外按端点线性外推。每个 Sₖ 在冻结 F 上加入关于 Y₀ 的增益场和偏置场，k 表示每轴单元数，每轴有 k+1 个结点。程序用像素面积权重消除系数场的均值，自零初值以 float64 解无正则约束最小二乘。Y 只参与评价和事后停止标签。停止规则按从粗到细的顺序返回距每图最高 Y-PSNR 至多 0.02 dB 的第一个候选。
+## Reference results
 
-Fit-MSE 与 Clean-MSE 使用未裁剪 RGB，CSV 直接保存原始均方值，换算成论文表中单位时乘 1,000。Y-PSNR 与有效窗 Y-SSIM 先裁剪至 [0,1]，使用论文的有限范围亮度公式。Lab 色差使用 D65 的 ΔE76。
-
-投稿包提供逐图舍入分数、汇总和绘图材料，未附原始训练图像、逐图浮点预测或模型检查点。终稿未给出的层宽、32 通道特征取法、雾场边际分布和连续门控监督均在实现中固定。默认 B2 含 7,790,901 参数，其中 DSPC 为 3,302；G 为 31,987，三个局部头各为 32,185。论文报告冻结骨干 18.42 M、G 为 32,144、局部头为 32,272。实际精度和运行成本需在对应数据和设备上重新测量。骨干结构参考 [AirNet 官方实现](https://github.com/XLearning-SCU/2022-CVPR-AirNet)。
-
-## 复核投稿包内的 576 条记录
+To audit the 576 rounded per-view records distributed with the submission, run the following command from the repository root.
 
 ```bash
 python -X utf8 reference/check_endpoints.py
 ```
 
-这里保留投稿包的原始明细和核算脚本。按四位小数的逐图分数重算，D16、选择器宏平均分别为 27.95696 和 27.98850 dB。脚本另列出 7 条雪图记录，其中可见候选的分数高于原有“最佳动作”标签的分数。新运行的 `studies policies` 根据实际五候选得分重新计算上限。两种结果可借助样本 ID 对照。
+| Mean luminance PSNR across weather groups | dB |
+| --- | ---: |
+| Fixed 16 × 16 head (D16) | 27.95696 |
+| Selected action | 27.98850 |
 
-## 本地验证记录
+The per-view scores give a selector gain of **0.03154 dB** over D16. The archived E8 summary table reports 0.037 dB for the same contrast. The audit also identifies seven snow views where an observed candidate scored higher than the recorded best-action label. New runs of `studies policies` compute the upper bound from all five measured candidates. View IDs connect those outputs to the archived records. [Experimental tables and per-view records](reference/e0_e10.md)
 
-2026-12-08 在 Apple Silicon、Python 3.13、PyTorch 2.15.0、torchvision 0.29.2 的 CPU 环境运行了 10 项回归测试。完整默认 B2 已做前向检查，缩小网络已跑通两阶段训练、四头训练、选择器和连续门控训练、检查点重载与单图恢复。三种额外教师分别完成了一步训练和恢复。另用一幅 512×512 合成图运行了全部尺度，五次嵌套细化均降低了对教师的 RGB 拟合误差。本地验证范围为 CPU 和合成数据，CUDA/FP16、可选 LPIPS 及原始队列的全预算实验仍需在相应环境实测。
+<details>
+<summary><strong>Numerical conventions, model sizes, and validation scope</strong></summary>
+
+- **Fitting.** F uses a 17-knot monotone piecewise-linear curve per channel, uniformly spaced over [0, 1], with linear extrapolation. Each local grid has k + 1 knots per axis for k cells. The fit uses pixel-area-weighted zero-mean coefficient fields and unregularized constrained least squares in float64, starting from zero. The post-hoc stopping rule returns the coarsest candidate within 0.02 dB of the best per-view luminance PSNR.
+- **Metrics.** Fit-MSE compares unclipped RGB with C. Clean-MSE compares it with Y. CSV files store raw means. Multiply by 1,000 to obtain the units in the paper tables. Y-PSNR and valid-window Y-SSIM use clipped sRGB and limited-range luminance. Color error is CIELAB ΔE76 under D65.
+- **Intervals.** Scene intervals use 10,000 bootstrap draws stratified by weather and keep both views of each sampled scene together. Across seeds, the report uses a two-sided paired t interval on the macro-average differences.
+- **Configuration.** The default B2 has 7,790,901 parameters, including 3,302 in DSPC. G has 31,987 and each local head has 32,185. The paper reports 18.42 M for the frozen backbone, 32,144 for G, and 32,272 per local head. The backbone follows [AirNet](https://github.com/XLearning-SCU/2022-CVPR-AirNet).
+- **Availability and checks.** The release contains rounded per-view scores and a synthetic fixture. Original training images, floating-point predictions, and trained checkpoints are separate inputs. The December 2026 CPU checks on Apple Silicon covered ten regression tests, a full-size B2 forward pass, reduced training and routing, checkpoint reloads, three alternative teachers, and a 512 × 512 synthetic scale sweep. CUDA/FP16, optional LPIPS, and full-budget runs on the original cohort require separate validation.
+
+</details>
+
+Released under the [MIT License](LICENSE).
