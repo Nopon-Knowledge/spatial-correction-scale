@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spatial-correction-scale"
+version = "0.1.0"
+description = "Spatial scale diagnostics and learned routing for adverse-weather restoration"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24", "scipy>=1.14", "scikit-image>=0.22",
+    "Pillow>=9", "torch>=2.4", "torchvision>=0.19"
+]
+
+[project.optional-dependencies]
+perceptual = ["lpips>=0.1.4"]
+
+[project.scripts]
+spatial-scale = "spatial_scale.cli:main"
+spatial-train = "spatial_scale.training:main"
+spatial-study = "spatial_scale.studies:main"
+
+[tool.setuptools]
+packages = ["spatial_scale"]
